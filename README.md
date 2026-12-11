@@ -1,5 +1,10 @@
 ﻿# Chat with your PDF (RAG app)
 
+**Live demo:** https://chat-with-pdf-x93n6a2fu4jhudq5c8fa6g.streamlit.app
+
+No PDF handy? Download `sample.pdf` from this repo and upload it to try the app.
+
+
 Upload a PDF and ask questions about it. Answers come only from the document, so the LLM doesn't make things up.
 
 ## How it works
