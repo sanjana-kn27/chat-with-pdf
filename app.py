@@ -15,23 +15,20 @@ def load_embedder():
 
 embedder = load_embedder()
 
-def ask_llm(question, context_chunks):
+def ask_llm(question, context_chunks, history):
     context = "\n\n".join(context_chunks)
-    prompt = f"""Answer the question using ONLY the context below.
-If the answer is not in the context, say "I couldn't find that in the document."
-
-Context:
-{context}
-
-Question: {question}"""
+    system = (
+        "Answer the user's question using ONLY the context below. "
+        "If the answer is not in the context, say \"I couldn't find that in the document.\" "
+        "Use the earlier conversation only to understand follow-up questions.\n\n"
+        "Context:\n" + context
+    )
+    messages = [{"role": "system", "content": system}] + history[-6:]
+    messages.append({"role": "user", "content": question})
     resp = requests.post(
         "https://api.groq.com/openai/v1/chat/completions",
         headers={"Authorization": "Bearer " + os.environ["GROQ_API_KEY"]},
-        json={
-            "model": MODEL,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
-        },
+        json={"model": MODEL, "messages": messages, "temperature": 0.2},
         timeout=60,
     )
     if not resp.ok:
@@ -41,6 +38,8 @@ Question: {question}"""
 st.sidebar.header("Settings")
 mode = st.sidebar.selectbox("Chunking method", ["Section-based", "Fixed size"])
 k = st.sidebar.slider("Chunks to retrieve (k)", 1, 6, 3)
+if st.sidebar.button("Clear chat"):
+    st.session_state.messages = []
 
 file = st.file_uploader("Upload a PDF", type="pdf")
 
@@ -48,32 +47,43 @@ if file:
     key = (file.name, mode)
     if st.session_state.get("key") != key:
         text = read_pdf(file)
-        if mode == "Section-based":
-            chunks = chunk_by_section(text)
-        else:
-            chunks = chunk_text(text)
+        chunks = chunk_by_section(text) if mode == "Section-based" else chunk_text(text)
         st.session_state.chunks = chunks
         st.session_state.vectors = embedder.encode(chunks, normalize_embeddings=True)
         st.session_state.key = key
+        st.session_state.messages = []
 
     chunks = st.session_state.chunks
     vectors = st.session_state.vectors
-    st.caption(f"{len(chunks)} chunks created")
+    st.caption(str(len(chunks)) + " chunks created")
 
-    question = st.text_input("Ask a question about the document")
+    for m in st.session_state.get("messages", []):
+        with st.chat_message(m["role"]):
+            st.write(m["content"])
+            if m.get("sources"):
+                with st.expander("Retrieved context"):
+                    for s in m["sources"]:
+                        st.markdown("**Chunk " + str(s["id"]) + " (score " + format(s["score"], ".2f") + ")**")
+                        st.text(s["text"])
+
+    question = st.chat_input("Ask a question about the document")
     if question:
-        q_vec = embedder.encode([question], normalize_embeddings=True)[0]
+        history = [{"role": m["role"], "content": m["content"]} for m in st.session_state.messages]
+        prev_questions = [m["content"] for m in history if m["role"] == "user"]
+        search_query = (prev_questions[-1] + " " + question) if prev_questions else question
+
+        q_vec = embedder.encode([search_query], normalize_embeddings=True)[0]
         scores = vectors @ q_vec
         top_ids = np.argsort(scores)[::-1][:k]
         top_chunks = [chunks[i] for i in top_ids]
+        sources = [{"id": int(i), "score": float(scores[i]), "text": chunks[i]} for i in top_ids]
 
         with st.spinner("Thinking..."):
             try:
-                st.write(ask_llm(question, top_chunks))
+                answer = ask_llm(question, top_chunks, history)
             except Exception as e:
-                st.error(str(e))
+                answer = "Error: " + str(e)
 
-        with st.expander("Retrieved context"):
-            for i in top_ids:
-                st.markdown(f"**Chunk {i} (score {scores[i]:.2f})**")
-                st.text(chunks[i])
+        st.session_state.messages.append({"role": "user", "content": question})
+        st.session_state.messages.append({"role": "assistant", "content": answer, "sources": sources})
+        st.rerun()
